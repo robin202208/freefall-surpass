@@ -1024,6 +1024,7 @@ class Session:
                 app_client=not self.local,
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
+                require_evidence=cfg.require_evidence,
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,

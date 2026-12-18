@@ -225,6 +225,10 @@ class Config:
     # that started this brain can turn it off per session (session.create
     # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True
+    # Require a passing `expect "..."` about a frame newer than the last
+    # action before accepting done. Off by default: existing scripted planners
+    # do not write expect. The OSWorld harness turns it on.
+    require_evidence: bool = False
     # Providers and deciders an MCP caller (freefall_run_task) or the client's
     # live.start may choose besides `provider`, `decider` and `live_provider`
     # (safety/egress.py). Local ones are always allowed. An entry without a

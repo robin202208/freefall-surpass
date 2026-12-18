@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import sys
 import time
@@ -57,6 +58,7 @@ from ..safety.gate import (
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
+from ..tasks.ledger import TaskLedger
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
@@ -180,6 +182,11 @@ class BrainConfig:
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
+    # A `done` after an action must be supported by a passing `expect "..."`
+    # that judged a frame newer than that action. Off by default so existing
+    # scripted planners keep their exact behaviour; the OSWorld harness and
+    # a config can opt in.
+    require_evidence: bool = False
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
@@ -335,6 +342,7 @@ class RunResult:
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
     failed_model: str = ""
+    evidence: list[dict] = field(default_factory=list)
 
 
 class Printer:
@@ -457,6 +465,7 @@ class Brain:
         self.executor = executor
         self.gate = gate
         self.clock = clock
+        self.ledger = TaskLedger()
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
@@ -1311,6 +1320,67 @@ class Brain:
                 return front
         return front
 
+    def _evidence_supports_done(self) -> bool:
+        """True when no action needs evidence, or a passing expect is newer than it."""
+        if not self.cfg.require_evidence or self._seq_at_mutation is None:
+            return True
+        return (
+            self.ledger.latest_support(
+                min_confidence=self.cfg.done_threshold,
+                after_seq=self._seq_at_mutation,
+            )
+            is not None
+        )
+
+    async def _expect(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+        """Check a read-only claim against this frame and record passing evidence."""
+        # The frame queued for this turn may predate the model's last word and
+        # a fresh screen frame may have arrived while it was streaming. Judge
+        # the newest frame; the after_seq check keeps it tied to the last action.
+        frame = self.ring.newest() or frame
+        claim = str(cmd.args["text"]).strip()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "allow"
+        if self.decider is None:
+            self.feedback.append("expect cannot be checked: no decider is configured.")
+            self._finish_timing(timing)
+            return
+        answers = await self._decide(
+            [dq.step_done()],
+            text=f"Task: {self.task}\nExpected effect: {claim}" + await self._app_state(frame),
+            images=[frame],
+        )
+        answer = answers[0] if answers else None
+        p = answer.probability if answer is not None else None
+        if p is None:
+            self.feedback.append(f'Could not verify expect "{claim}": the verifier returned no verdict.')
+            self._log("expect", claim=claim, ok=False, p=None, frame_seq=frame.seq)
+        elif p >= self.cfg.done_threshold:
+            digest = hashlib.sha256(frame.jpeg).hexdigest()
+            evidence = self.ledger.add_evidence(
+                claim=claim,
+                verifier=(answer.backend if answer is not None else "") or getattr(self.decider, "name", "decider"),
+                confidence=p,
+                frame_seq=frame.seq,
+                frame_digest=digest,
+                observed_at=self.clock.now(),
+            )
+            self.confirmed.append(f"{cmd.as_written} (verified: p={p:.2f})")
+            self.feedback.append(f'Verified: "{claim}" (p={p:.2f}).')
+            self._log(
+                "expect",
+                claim=claim,
+                ok=True,
+                p=p,
+                frame_seq=frame.seq,
+                frame_digest=digest,
+                evidence=evidence.id,
+            )
+        else:
+            self.feedback.append(f'Not verified: "{claim}" (p={p:.2f}). Check the screen and keep working.')
+            self._log("expect", claim=claim, ok=False, p=p, frame_seq=frame.seq)
+        self._finish_timing(timing)
+
     async def _dispatch(
         self,
         cmd: Command,
@@ -1354,6 +1424,11 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if cmd.verb == "expect":
+            if assessment is not None:
+                assessment.cancel()
+            await self._expect(cmd, timing, frame)
+            return
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -1795,6 +1870,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            require_evidence=self.cfg.require_evidence,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -2011,7 +2087,7 @@ class Brain:
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task", "expect"}
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2349,6 +2425,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self.ledger = TaskLedger(goal=task)
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2399,6 +2476,7 @@ class Brain:
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
+                and self._evidence_supports_done()
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
@@ -2527,6 +2605,20 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
+                if not self._evidence_supports_done():
+                    self.print("done refused: no passing expect after the last action")
+                    self._log("done_check", ok=False, reason="no evidence after the last action")
+                    self.feedback.append(
+                        "You wrote done without a passing expect about the screen after your last action. "
+                        'Look at the current screenshot, write expect "..." for a concrete visible result, '
+                        "and use done only after it passes."
+                    )
+                    if turn < self.cfg.max_turns:
+                        self._done_summary = None
+                        continue
+                    result.status, result.summary = "unverified", summary
+                    result.error = "model said done without a passing expect after its last action (no turns left)"
+                    break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
@@ -2576,6 +2668,7 @@ class Brain:
         if released:
             self.print(f"released held input: {' '.join(e.describe() for e in released)}")
         result.timings = self.timings
+        result.evidence = [evidence.to_dict() for evidence in self.ledger.evidence]
         for t in self.timings:
             self._log("timing", **t.to_dict())
         self._log(

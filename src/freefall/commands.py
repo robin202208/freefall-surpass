@@ -7,6 +7,7 @@ One command per line; a line is executed as soon as its newline arrives.
     press KEY[+KEY]     hold KEY | release KEY                  wait MS
     hold mouse [left|right|middle] | release mouse
     inspect X Y W H     say "short spoken reply"                done "summary"
+    expect "a checkable state"  (a read-only assertion the verifier evaluates)
     task add "..." | task activate ID | task done ID | note "..."
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
@@ -58,6 +59,7 @@ VERBS = {
     "inspect",
     "say",
     "done",
+    "expect",
     "task",
     "note",
     "point",
@@ -106,8 +108,9 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
-STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+GUIDE_VERBS = {"say", "done", "expect", "note", "task", "wait", "inspect"} | SHOW_VERBS
+STRING_VERBS = {"type", "say", "done", "expect", "note", "point", "open"}
+MAX_EXPECT_CHARS = 300
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
@@ -427,6 +430,8 @@ def parse_line(
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
+        if verb == "expect" and not (text.strip() and len(text) <= MAX_EXPECT_CHARS and text.isprintable()):
+            return bad(f"expect needs one checkable statement (1-{MAX_EXPECT_CHARS} printable chars)")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "open":

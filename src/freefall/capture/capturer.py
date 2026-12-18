@@ -10,6 +10,7 @@ from PIL import Image
 
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
+from .events import EventDetector, PerceptionEvent
 from .gate import ChangeGate, encode_jpeg
 from .ring import FrameRing
 
@@ -31,6 +32,8 @@ class Capturer:
         gate: ChangeGate | None = None,
         on_frame: Callable[[Frame], None] | None = None,
         on_capture_lost: Callable[[], None] | None = None,
+        event_detector: EventDetector | None = None,
+        on_event: Callable[[PerceptionEvent], None] | None = None,
     ):
         self.backend = backend
         self.display = display
@@ -42,6 +45,9 @@ class Capturer:
         self.gate = gate or ChangeGate()
         self.on_frame = on_frame
         self.on_capture_lost = on_capture_lost
+        self.event_detector = event_detector
+        self.on_event = on_event
+        self.event_samples = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
@@ -54,6 +60,16 @@ class Capturer:
         t1 = time.monotonic()
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
+        event = None
+        if self.event_detector is not None:
+            self.event_samples += 1
+            event = self.event_detector.observe(img, t=t, seq=self.event_samples)
+        if event is not None and self.on_event is not None:
+            try:
+                self.on_event(event)
+            except Exception as exc:
+                self.stats["event_errors"] = self.stats.get("event_errors", 0) + 1
+                self.last_error = str(exc)
         keep, changed, score = self.gate.check(img, t)
         if not keep:
             # The screen still matches the newest kept frame: record that so the

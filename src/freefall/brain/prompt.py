@@ -106,6 +106,15 @@ answer "text"                             (a written answer card: full detail, \
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
+EXPECT_SECTION = """
+Evidence before done:
+- After an action, look at the next screenshot. Before writing done, state each concrete result as
+  expect "what is visibly true now" (for example: expect "the Status column says Paid").
+- expect is read-only: it never clicks or types. The verifier judges the attached screenshot.
+- A passing expect about the state after your last action is required before done. If expect fails,
+  keep working or say what is blocking you.
+"""
+
 _PROMPTS = {
     "macos": _TEMPLATE.format(
         os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
@@ -261,6 +270,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    require_evidence: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -279,6 +289,8 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    require_evidence: add the `expect "..."` assertion command and require
+    a passing assertion before `done` after an action.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -297,7 +309,8 @@ def system_prompt(
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
-    return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
+    evidence = EXPECT_SECTION if require_evidence else ""
+    return prompt + el + (POINT_PROMPT if pointer else "") + seen + evidence + _language_hint(language)
 
 
 def build_context(

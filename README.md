@@ -463,6 +463,7 @@ drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
 hold mouse [left|right|middle] | release mouse
 inspect X Y W H     say "short spoken reply"                done "summary"
+expect "the result says 42"    (read-only: the verifier judges the newest frame)
 task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
@@ -471,6 +472,14 @@ open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
+
+**Evidence before done.** `expect "..."` is a read-only assertion: the decision model
+judges the newest screenshot and a passing record (claim, verifier, confidence, frame
+sequence and frame digest) is kept in the run's task ledger. With
+`require_evidence = true` in `freefall.toml` (the OSWorld harness does this by default),
+a `done` after an action needs a passing `expect` about a frame newer than that action.
+The planner prompt teaches the `expect` line when the option is on. It is off by default
+so existing scripted planners keep working unchanged.
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.
 
